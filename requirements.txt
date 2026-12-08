@@ -1,6 +1,6 @@
 # Requires Python >=3.10
 datasets
-jiwer
+jiwer>=4.0.0
 pytest
 torch
 torchaudio

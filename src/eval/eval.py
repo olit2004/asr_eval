@@ -3,13 +3,17 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+import math
 from pathlib import Path
+import sys
 
 import jiwer
 
 try:
     from eval.normalizer import NORMALIZER_VERSION, normalize_oromo, removed_chars
-except ModuleNotFoundError:
+except ModuleNotFoundError as exc:
+    if exc.name not in {"eval", "eval.normalizer"}:
+        raise
     from normalizer import NORMALIZER_VERSION, normalize_oromo, removed_chars  # pyrefly: ignore[missing-import]
 
 REQUIRED_KEYS = {"id", "reference", "hypothesis"}
@@ -59,13 +63,19 @@ def load_and_validate_predictions(pred_path: Path) -> list[dict]:
             if utt_id in seen_ids:
                 raise ValueError(f"{pred_path}:{line_no}: duplicate utterance id '{utt_id}'")
             seen_ids.add(utt_id)
+            record["id"] = utt_id
 
             duration = record.get("duration_sec", 0.0)
             if duration is None:
                 duration = 0.0
-            elif isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
+            elif (
+                isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or not math.isfinite(duration)
+                or duration < 0
+            ):
                 raise ValueError(
-                    f"{pred_path}:{line_no}: 'duration_sec' must be a non-negative number, "
+                    f"{pred_path}:{line_no}: 'duration_sec' must be a finite non-negative number, "
                     f"got {duration!r}"
                 )
 
@@ -130,7 +140,12 @@ def render_markdown_report(report: dict, pred_path: Path) -> str:
         "",
         f"- **Normalizer Version:** `{report['normalizer_version']}` (`keep_digits={report['keep_digits']}`)",
         f"- **Scored Utterances:** {overall['n_utterances']} (skipped empty refs: {report['n_skipped_empty_ref']})",
-        f"- **Total Audio Hours:** {overall['total_hours']:.4f} h",
+        f"- **Total Audio Hours:** {overall['total_hours']:.4f} h"
+        + (
+            f" *(warning: {report['n_missing_duration']} utterance(s) had missing/zero duration)*"
+            if report.get("n_missing_duration", 0) > 0
+            else ""
+        ),
         f"- **Hypothesis Removed Char Rate:** {report['hyp_removed_char_rate']:.2f}%",
     ]
 
@@ -166,8 +181,9 @@ def render_markdown_report(report: dict, pred_path: Path) -> str:
         lines.extend(
             [
                 (
-                    f"### {idx}. `{item['id']}` — WER: {item['wer']:.2f}% | "
-                    f"CER: {item['cer']:.2f}% (`{item['dialect']}` / `{item['condition']}`)"
+                    f"### {idx}. `{item['id']}` — Errors: {item['word_errors']}w | "
+                    f"WER: {item['wer']:.2f}% | CER: {item['cer']:.2f}% "
+                    f"(`{item['dialect']}` / `{item['condition']}`)"
                 ),
                 f"- **Ref (raw):** `{item['ref_raw']}`",
                 f"- **Hyp (raw):** `{item['hyp_raw']}`",
@@ -194,6 +210,7 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
     }
 
     skipped_empty_ref = 0
+    missing_duration = 0
     total_hyp_chars = 0
     removed_hyp_counter: Counter[str] = Counter()
 
@@ -206,7 +223,10 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
             continue
 
         hyp_n = normalize_oromo(raw_hyp, keep_digits=keep_digits)
-        dur = float(rec.get("duration_sec") or 0.0)
+        raw_dur = rec.get("duration_sec")
+        dur = float(raw_dur) if raw_dur is not None else 0.0
+        if raw_dur is None or dur == 0.0:
+            missing_duration += 1
         dialect = _slice_value(rec, "dialect")
         condition = _slice_value(rec, "condition")
 
@@ -217,7 +237,11 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
         total_hyp_chars += len(raw_hyp)
         removed_hyp_counter.update(removed_chars(raw_hyp, keep_digits=keep_digits))
 
-        utt_wer = jiwer.wer(ref_n, hyp_n)
+        utt_words = jiwer.process_words(ref_n, hyp_n)
+        utt_wer = utt_words.wer
+        utt_word_errors = (
+            utt_words.substitutions + utt_words.deletions + utt_words.insertions
+        )
         utt_cer = jiwer.cer(ref_n, hyp_n)
         per_utt.append(
             {
@@ -225,6 +249,7 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
                 "dialect": dialect,
                 "condition": condition,
                 "duration_sec": round(dur, 3),
+                "word_errors": utt_word_errors,
                 "wer": round(utt_wer * 100.0, 2),
                 "cer": round(utt_cer * 100.0, 2),
                 "ref_raw": raw_ref,
@@ -245,10 +270,17 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
     total_removed = sum(removed_hyp_counter.values())
     hyp_removed_rate = round((total_removed / max(total_hyp_chars, 1)) * 100.0, 2)
 
+    if missing_duration > 0:
+        print(
+            f"Warning: {missing_duration}/{len(refs)} utterance(s) had missing or zero duration_sec.",
+            file=sys.stderr,
+        )
+
     report = {
         "normalizer_version": NORMALIZER_VERSION,
         "keep_digits": keep_digits,
         "n_skipped_empty_ref": skipped_empty_ref,
+        "n_missing_duration": missing_duration,
         "hyp_removed_char_rate": hyp_removed_rate,
         "top_removed_hyp_chars": dict(removed_hyp_counter.most_common(10)),
         "overall": compute_metrics(refs, hyps, durations),
@@ -260,7 +292,9 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
             for key, groups in slices.items()
         },
         "top_15_worst": sorted(
-            per_utt, key=lambda x: (x["wer"], x["cer"]), reverse=True
+            per_utt,
+            key=lambda x: (x["word_errors"], x["wer"], x["cer"]),
+            reverse=True,
         )[:15],
     }
 

@@ -187,6 +187,8 @@ def test_evaluate_skips_empty_reference(tmp_path: Path):
             "duplicate utterance id",
         ),
         ([{"id": "u1", "reference": "a", "hypothesis": "a", "duration_sec": -1}], "duration_sec"),
+        ([{"id": "u1", "reference": "a", "hypothesis": "a", "duration_sec": float("nan")}], "duration_sec"),
+        ([{"id": "u1", "reference": "a", "hypothesis": "a", "duration_sec": float("inf")}], "duration_sec"),
     ],
 )
 def test_schema_validation_fails_loudly(tmp_path: Path, bad_rows, msg_fragment: str):
@@ -208,3 +210,26 @@ def test_cli_entrypoint_creates_outputs(tmp_path: Path):
     assert "WER: 35.00%" in proc.stdout
     assert (out_dir / "metrics.json").exists()
     assert (out_dir / "report.md").exists()
+
+
+def test_stripped_id_missing_duration_warning_and_error_count_sorting(tmp_path: Path):
+    rows = [
+        {"id": "  u_short  ", "reference": "har'a", "hypothesis": "hara", "duration_sec": 1.0},
+        {
+            "id": "u_long",
+            "reference": "har'a roobni cimaan jira",
+            "hypothesis": "hara roobni cimaan dhabame",
+        },
+    ]
+    preds_path = _write_jsonl(tmp_path / "preds.jsonl", rows)
+    out_dir = tmp_path / "out"
+    report = evaluate(preds_path, out_dir)
+
+    assert report["n_missing_duration"] == 1
+    assert report["top_15_worst"][0]["id"] == "u_long"
+    assert report["top_15_worst"][0]["word_errors"] == 2
+    assert report["top_15_worst"][1]["id"] == "u_short"
+    assert report["top_15_worst"][1]["word_errors"] == 1
+
+    report_md = (out_dir / "report.md").read_text(encoding="utf-8")
+    assert "missing/zero duration" in report_md

@@ -1,5 +1,22 @@
+# Virtual environments & packaging
 .venv/
+*.egg-info/
+.env
+
+# Python / test / editor caches
 __pycache__/
 *.py[cod]
 .pytest_cache/
-*.egg-info/
+.ipynb_checkpoints/
+.DS_Store
+*.swp
+
+# Large local audio & Hugging Face caches
+data/audio/
+*.wav
+*.mp3
+*.flac
+.cache/
+
+# Temporary smoke-test outputs (keep MANIFESTS.sha256 & full Stage 5/6 results)
+results/phase_a/smoke/

@@ -1,0 +1,9 @@
+jiwer
+pytest
+torch
+torchaudio
+transformers
+soundfile
+librosa
+tqdm
+numpy

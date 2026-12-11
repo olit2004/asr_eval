@@ -3,6 +3,7 @@
 from typing import Any
 
 from models.base import BaseASRAdapter
+from models.buzzasr import BuzzASRAdapter
 from models.ethio_asr import EthioASRAdapter
 from models.mms import MMSAdapter
 
@@ -28,6 +29,16 @@ MODEL_REGISTRY: dict[str, tuple[type[BaseASRAdapter], dict[str, Any], str]] = {
     "facebook/mms-1b-all": (
         MMSAdapter,
         {"model_id": "facebook/mms-1b-all", "target_lang": "orm"},
+        "general",
+    ),
+    "buzzasr": (
+        BuzzASRAdapter,
+        {"model_id": "BuzzASR/oromo"},
+        "general",
+    ),
+    "BuzzASR/oromo": (
+        BuzzASRAdapter,
+        {"model_id": "BuzzASR/oromo"},
         "general",
     ),
 }

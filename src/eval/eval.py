@@ -10,11 +10,11 @@ import sys
 import jiwer
 
 try:
-    from eval.normalizer import NORMALIZER_VERSION, normalize_oromo, removed_chars
+    from eval.normalizer import NORMALIZER_VERSION, NORMALIZERS, removed_chars
 except ModuleNotFoundError as exc:
     if exc.name not in {"eval", "eval.normalizer"}:
         raise
-    from normalizer import NORMALIZER_VERSION, normalize_oromo, removed_chars  # pyrefly: ignore[missing-import]
+    from normalizer import NORMALIZER_VERSION, NORMALIZERS, removed_chars  # pyrefly: ignore[missing-import]
 
 REQUIRED_KEYS = {"id", "reference", "hypothesis"}
 SLICE_KEYS = ("dialect", "condition")
@@ -138,7 +138,7 @@ def render_markdown_report(report: dict, pred_path: Path) -> str:
     lines = [
         f"# ASR Evaluation Report: `{pred_path.name}`",
         "",
-        f"- **Normalizer Version:** `{report['normalizer_version']}` (`keep_digits={report['keep_digits']}`)",
+        f"- **Normalizer:** `{report['normalizer']}` (version `{report['normalizer_version']}`, `keep_digits={report['keep_digits']}`)",
         f"- **Scored Utterances:** {overall['n_utterances']} (skipped empty refs: {report['n_skipped_empty_ref']})",
         f"- **Total Audio Hours:** {overall['total_hours']:.4f} h"
         + (
@@ -196,8 +196,18 @@ def render_markdown_report(report: dict, pred_path: Path) -> str:
     return "\n".join(lines)
 
 
-def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
+def evaluate(
+    pred_path: Path,
+    out_dir: Path,
+    keep_digits: bool = True,
+    normalizer_name: str = "headline",
+) -> dict:
     """Evaluate a predictions JSONL file and write metrics.json and report.md."""
+    if normalizer_name not in NORMALIZERS:
+        raise ValueError(
+            f"Unknown normalizer {normalizer_name!r}; choose from {sorted(NORMALIZERS)}"
+        )
+    norm_fn = NORMALIZERS[normalizer_name]
     records = load_and_validate_predictions(pred_path)
 
     refs: list[str] = []
@@ -217,12 +227,12 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
     for rec in records:
         raw_ref = rec["reference"]
         raw_hyp = rec["hypothesis"]
-        ref_n = normalize_oromo(raw_ref, keep_digits=keep_digits)
+        ref_n = norm_fn(raw_ref, keep_digits)
         if not ref_n:
             skipped_empty_ref += 1
             continue
 
-        hyp_n = normalize_oromo(raw_hyp, keep_digits=keep_digits)
+        hyp_n = norm_fn(raw_hyp, keep_digits)
         raw_dur = rec.get("duration_sec")
         dur = float(raw_dur) if raw_dur is not None else 0.0
         if raw_dur is None or dur == 0.0:
@@ -277,6 +287,7 @@ def evaluate(pred_path: Path, out_dir: Path, keep_digits: bool = True) -> dict:
         )
 
     report = {
+        "normalizer": normalizer_name,
         "normalizer_version": NORMALIZER_VERSION,
         "keep_digits": keep_digits,
         "n_skipped_empty_ref": skipped_empty_ref,
@@ -328,8 +339,19 @@ def main() -> None:
         action="store_true",
         help="Drop numeric digits during normalization (default keeps digits).",
     )
+    parser.add_argument(
+        "--normalizer",
+        choices=sorted(NORMALIZERS),
+        default="headline",
+        help="Normalizer to apply before scoring (default: headline).",
+    )
     args = parser.parse_args()
-    evaluate(args.preds, args.out, keep_digits=not args.drop_digits)
+    evaluate(
+        args.preds,
+        args.out,
+        keep_digits=not args.drop_digits,
+        normalizer_name=args.normalizer,
+    )
 
 
 if __name__ == "__main__":

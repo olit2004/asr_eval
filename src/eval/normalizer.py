@@ -1,6 +1,7 @@
 """Qubee-safe text normalization for Afaan Oromo ASR evaluation."""
 
 from collections import Counter
+from collections.abc import Callable
 import re
 import unicodedata
 
@@ -100,3 +101,14 @@ def boundary_apostrophe_tokens(text: str | None, keep_digits: bool = True) -> li
         for tok in MULTI_SPACE.sub(" ", pre).strip().split()
         if BOUNDARY_QUOTES.search(tok)
     ]
+
+
+def normalize_hudhaa_blind(text: str | None, keep_digits: bool = True) -> str:
+    """Apply headline normalization, then strip all remaining apostrophes (hudhaa)."""
+    return normalize_oromo(text, keep_digits=keep_digits).replace("'", "")
+
+
+NORMALIZERS: dict[str, Callable[[str | None, bool], str]] = {
+    "headline": normalize_oromo,
+    "hudhaa_blind": normalize_hudhaa_blind,
+}

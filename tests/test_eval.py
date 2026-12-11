@@ -233,3 +233,14 @@ def test_stripped_id_missing_duration_warning_and_error_count_sorting(tmp_path: 
 
     report_md = (out_dir / "report.md").read_text(encoding="utf-8")
     assert "missing/zero duration" in report_md
+
+
+def test_evaluate_with_hudhaa_blind_normalizer(tmp_path: Path):
+    rows = [{"id": "u1", "reference": "har'a", "hypothesis": "hara", "duration_sec": 1.0}]
+    preds_path = _write_jsonl(tmp_path / "preds.jsonl", rows)
+    out_dir = tmp_path / "out"
+
+    report = evaluate(preds_path, out_dir, normalizer_name="hudhaa_blind")
+    assert report["normalizer"] == "hudhaa_blind"
+    assert report["overall"]["wer"] == 0.0
+    assert "`hudhaa_blind`" in (out_dir / "report.md").read_text(encoding="utf-8")

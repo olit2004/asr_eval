@@ -6,7 +6,9 @@ import pytest
 
 from eval.normalizer import (
     NORMALIZER_VERSION,
+    NORMALIZERS,
     boundary_apostrophe_tokens,
+    normalize_hudhaa_blind,
     normalize_oromo,
     removed_chars,
     stripped_diacritics,
@@ -136,3 +138,23 @@ def test_boundary_apostrophe_tokens_audit_helper():
     tokens = boundary_apostrophe_tokens("'Ulfinni namaa' har'a qabdi' jedhe.")
     assert tokens == ["'ulfinni", "namaa'", "qabdi'"]
     assert boundary_apostrophe_tokens(None) == []
+
+
+def test_hudhaa_blind_normalizer_and_registry():
+    assert NORMALIZERS["headline"] is normalize_oromo
+    assert NORMALIZERS["hudhaa_blind"] is normalize_hudhaa_blind
+    assert normalize_hudhaa_blind("Har'a, mirkanaa’u.") == "hara mirkanaau"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Lafa laafaa fi bishaan qulqulluu.",
+        "Afaan-Oromoo, Finfinnee; bara 2026!",
+        "café",
+        "",
+        None,
+    ],
+)
+def test_normalizers_agree_without_apostrophes(text):
+    assert normalize_hudhaa_blind(text) == normalize_oromo(text)

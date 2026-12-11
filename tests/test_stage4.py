@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from run_baseline import BaseASRAdapter, run_inference
+from models import MODEL_REGISTRY, VALID_GROUPS
+from models.base import BaseASRAdapter
+from run_baseline import load_completed_ids, run_inference
 
 
 class _DummyAdapter(BaseASRAdapter):
@@ -62,4 +64,20 @@ def test_run_inference_writes_metadata_and_resumes(tmp_path: Path):
     assert lines[1]["dialect"] == "macca"
     assert lines[1]["condition"] == "read_speech"
     assert lines[1]["duration_sec"] == 1.0
+
+
+def test_load_completed_ids_skips_corrupt_final_line(tmp_path: Path):
+    out_path = tmp_path / "partial.jsonl"
+    out_path.write_text(
+        json.dumps({"id": "u0", "hypothesis": "ok"}) + '\n{"id": "u1", "hyp\n',
+        encoding="utf-8",
+    )
+    assert load_completed_ids(out_path) == {"u0"}
+
+
+def test_model_registry_groups():
+    assert MODEL_REGISTRY["ethio-asr"][2] == "supervised_waxal"
+    assert MODEL_REGISTRY["mms"][2] == "general"
+    for _cls, _kwargs, group in MODEL_REGISTRY.values():
+        assert group in VALID_GROUPS
 

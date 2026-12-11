@@ -1,152 +1,15 @@
 """Unified zero-shot ASR baseline runner for Phase A."""
 
-from abc import ABC, abstractmethod
 import argparse
 import json
 from pathlib import Path
-from typing import Any
 
-import numpy as np
 import torch
-from tqdm import tqdm
-from transformers import (
-    AutoModelForCTC,
-    AutoModelForSpeechSeq2Seq,
-    AutoProcessor,
-    Wav2Vec2ForCTC,
-)
+from tqdm import tqdm  # pyrefly: ignore[missing-import]
 
 from data.audio import load_audio
-
-MODEL_ALIASES: dict[str, str] = {
-    "whisper": "openai/whisper-large-v3",
-    "openai/whisper-large-v3": "openai/whisper-large-v3",
-    "ethio-asr": "badrex/Ethio-ASR-oromo",
-    "badrex/Ethio-ASR-oromo": "badrex/Ethio-ASR-oromo",
-    "mms": "facebook/mms-1b-all",
-    "facebook/mms-1b-all": "facebook/mms-1b-all",
-}
-
-
-class BaseASRAdapter(ABC):
-    """Shared interface for Phase A zero-shot ASR baseline models."""
-
-    @abstractmethod
-    def transcribe(self, batch_audio: list[np.ndarray]) -> list[str]:
-        """Transcribe a batch of 16 kHz mono float32 audio arrays."""
-
-    def transcribe_with_metadata(
-        self, batch_audio: list[np.ndarray]
-    ) -> list[dict[str, Any]]:
-        """Return hypothesis strings plus optional per-utterance metadata."""
-        return [{"hypothesis": hyp} for hyp in self.transcribe(batch_audio)]
-
-
-class WhisperAdapter(BaseASRAdapter):
-    """Zero-shot Whisper adapter (auto-detects language and logs guessed code)."""
-
-    def __init__(self, model_id: str, device: str) -> None:
-        self.device = device
-        self.dtype = torch.float16 if device.startswith("cuda") else torch.float32
-        self.processor = AutoProcessor.from_pretrained(model_id)
-        self.model = AutoModelForSpeechSeq2Seq.from_pretrained(
-            model_id, torch_dtype=self.dtype
-        ).to(device)
-        self.model.eval()
-        self.last_detected_languages: list[str] = []
-
-    def transcribe(self, batch_audio: list[np.ndarray]) -> list[str]:
-        inputs = self.processor(
-            batch_audio,
-            sampling_rate=16000,
-            return_tensors="pt",
-        )
-        input_features = inputs.input_features.to(self.device, dtype=self.dtype)
-
-        with torch.inference_mode():
-            generated_ids = self.model.generate(
-                input_features,
-                task="transcribe",
-                language=None,
-            )
-
-        texts = self.processor.batch_decode(generated_ids, skip_special_tokens=True)
-
-        detected: list[str] = []
-        for seq in generated_ids:
-            lang = "unknown"
-            if len(seq) > 1:
-                tok = self.processor.tokenizer.decode([int(seq[1])])
-                if tok.startswith("<|") and tok.endswith("|>"):
-                    lang = tok[2:-2]
-            detected.append(lang)
-        self.last_detected_languages = detected
-
-        return [t.strip() for t in texts]
-
-    def transcribe_with_metadata(
-        self, batch_audio: list[np.ndarray]
-    ) -> list[dict[str, Any]]:
-        hyps = self.transcribe(batch_audio)
-        return [
-            {"hypothesis": hyp, "detected_language": lang}
-            for hyp, lang in zip(hyps, self.last_detected_languages)
-        ]
-
-
-class EthioASRAdapter(BaseASRAdapter):
-    """Wav2Vec2-BERT CTC adapter for badrex/Ethio-ASR-oromo."""
-
-    def __init__(self, model_id: str, device: str) -> None:
-        self.device = device
-        self.processor = AutoProcessor.from_pretrained(model_id)
-        self.model = AutoModelForCTC.from_pretrained(model_id).to(device)
-        self.model.eval()
-
-    def transcribe(self, batch_audio: list[np.ndarray]) -> list[str]:
-        inputs = self.processor(
-            batch_audio,
-            sampling_rate=16000,
-            return_tensors="pt",
-            padding=True,
-        )
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
-
-        with torch.inference_mode():
-            logits = self.model(**inputs).logits
-
-        pred_ids = torch.argmax(logits, dim=-1)
-        texts = self.processor.batch_decode(pred_ids)
-        return [t.strip() for t in texts]
-
-
-class MMSAdapter(BaseASRAdapter):
-    """Meta MMS-1B CTC adapter with explicit Oromo (orm) language adapter."""
-
-    def __init__(self, model_id: str, device: str, target_lang: str = "orm") -> None:
-        self.device = device
-        self.processor = AutoProcessor.from_pretrained(model_id)
-        self.processor.tokenizer.set_target_lang(target_lang)
-        self.model = Wav2Vec2ForCTC.from_pretrained(model_id)
-        self.model.load_adapter(target_lang)
-        self.model.to(device)
-        self.model.eval()
-
-    def transcribe(self, batch_audio: list[np.ndarray]) -> list[str]:
-        inputs = self.processor(
-            batch_audio,
-            sampling_rate=16000,
-            return_tensors="pt",
-            padding=True,
-        )
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
-
-        with torch.inference_mode():
-            logits = self.model(**inputs).logits
-
-        pred_ids = torch.argmax(logits, dim=-1)
-        texts = self.processor.batch_decode(pred_ids)
-        return [t.strip() for t in texts]
+from models import MODEL_REGISTRY, build_adapter
+from models.base import BaseASRAdapter
 
 
 def resolve_device(device_arg: str) -> str:
@@ -155,31 +18,24 @@ def resolve_device(device_arg: str) -> str:
     return device_arg
 
 
-def build_adapter(model_name: str, device: str) -> BaseASRAdapter:
-    canonical = MODEL_ALIASES.get(model_name)
-    if canonical is None:
-        raise ValueError(
-            f"Unknown model {model_name!r}. Choose from: {sorted(MODEL_ALIASES)}"
-        )
-    if canonical == "openai/whisper-large-v3":
-        return WhisperAdapter(canonical, device=device)
-    if canonical == "badrex/Ethio-ASR-oromo":
-        return EthioASRAdapter(canonical, device=device)
-    return MMSAdapter(canonical, device=device, target_lang="orm")
-
-
 def load_completed_ids(out_path: Path) -> set[str]:
+    """Load already-transcribed utterance IDs; skip an unparseable final line."""
     if not out_path.exists():
         return set()
     completed: set[str] = set()
-    with out_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            stripped = line.strip()
-            if not stripped:
-                continue
+    lines = out_path.read_text(encoding="utf-8").splitlines()
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
             rec = json.loads(stripped)
-            if "id" in rec:
-                completed.add(str(rec["id"]))
+        except json.JSONDecodeError:
+            if idx == len(lines) - 1:
+                continue
+            raise
+        if "id" in rec:
+            completed.add(str(rec["id"]))
     return completed
 
 
@@ -250,7 +106,7 @@ def main() -> None:
     parser.add_argument(
         "--model",
         required=True,
-        choices=sorted(MODEL_ALIASES),
+        choices=sorted(MODEL_REGISTRY),
         help="Baseline model alias or Hugging Face model ID.",
     )
     parser.add_argument("--manifest", type=Path, required=True, help="Input test manifest JSONL")
@@ -274,4 +130,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

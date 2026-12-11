@@ -20,3 +20,5 @@ data/audio/
 
 # Temporary smoke-test outputs (keep MANIFESTS.sha256 & full Stage 5/6 results)
 results/phase_a/smoke/
+*.zip
+phase_a_experiment_backup/

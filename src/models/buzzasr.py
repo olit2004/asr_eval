@@ -22,6 +22,7 @@ class BuzzASRAdapter(BaseASRAdapter):
         self.processor = WhisperProcessor.from_pretrained(model_id)
         self.model = WhisperForConditionalGeneration.from_pretrained(
             model_id, torch_dtype=self.dtype
+        # pyrefly: ignore[bad-argument-type]
         ).to(device)
         self.model.eval()
 
